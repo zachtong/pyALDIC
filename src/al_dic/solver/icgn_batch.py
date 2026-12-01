@@ -1,7 +1,8 @@
 """Batch-vectorized IC-GN solvers for all nodes simultaneously.
 
 Replaces the per-node Python loop with fully vectorized NumPy operations:
-- Single map_coordinates call per iteration (instead of N calls)
+- Single cubic B-spline sampling call per iteration (instead of N calls),
+  on coefficients prefiltered once per deformed image
 - Batched ZNSSD computation across all active nodes
 - Batched np.linalg.solve for Hessian systems
 - Vectorized compose_warp
@@ -16,7 +17,9 @@ import logging
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.ndimage import map_coordinates, label
+from scipy.ndimage import label
+
+from .bspline_image import BSplineImage, as_bspline_image, sample_bspline
 
 logger = logging.getLogger(__name__)
 
@@ -323,7 +326,7 @@ def icgn_6dof_batch(
     coords: NDArray[np.float64],
     U0_2d: NDArray[np.float64],
     img_ref: NDArray[np.float64],
-    img_def: NDArray[np.float64],
+    img_def: NDArray[np.float64] | BSplineImage,
     df_dx: NDArray[np.float64],
     df_dy: NDArray[np.float64],
     img_ref_mask: NDArray[np.float64],
@@ -336,7 +339,8 @@ def icgn_6dof_batch(
     Args:
         coords: (N, 2) node positions [x, y].
         U0_2d: (N, 2) initial displacements [u, v].
-        img_ref, img_def: Reference and deformed images (H, W).
+        img_ref, img_def: Reference and deformed images (H, W); the
+            deformed one may be a prepared :class:`BSplineImage`.
         df_dx, df_dy: Reference image gradients (H, W).
         img_ref_mask: Binary mask (H, W).
         winsize: Subset size.
@@ -359,12 +363,13 @@ def icgn_6dof_batch(
 def _iterate_6dof_batch(
     coords: NDArray,
     U0_2d: NDArray,
-    img_def: NDArray,
+    img_def: NDArray | BSplineImage,
     pre: dict,
     tol: float,
     max_iter: int,
 ) -> tuple[NDArray, NDArray, NDArray, NDArray]:
     """Run batched Gauss-Newton iteration for 6-DOF IC-GN."""
+    img_def = as_bspline_image(img_def)
     N = coords.shape[0]
     h, w = pre["img_h"], pre["img_w"]
     Sy, Sx = pre["Sy"], pre["Sx"]
@@ -426,11 +431,8 @@ def _iterate_6dof_batch(
             if Na == 0:
                 continue
 
-        # --- SINGLE batch map_coordinates call ---
-        all_g = map_coordinates(
-            img_def, [v22.ravel(), u22.ravel()],
-            order=3, mode="constant", cval=0.0,
-        )
+        # --- Single batch B-spline sampling call ---
+        all_g = sample_bspline(img_def, v22.ravel(), u22.ravel())
         tempg = all_g.reshape(Na, Sy, Sx)
 
         # --- Masking ---
@@ -547,7 +549,7 @@ def icgn_2dof_batch(
     F_old_2d: NDArray[np.float64],
     udual_2d: NDArray[np.float64],
     img_ref: NDArray[np.float64],
-    img_def: NDArray[np.float64],
+    img_def: NDArray[np.float64] | BSplineImage,
     df_dx: NDArray[np.float64],
     df_dy: NDArray[np.float64],
     img_ref_mask: NDArray[np.float64],
@@ -576,13 +578,14 @@ def _iterate_2dof_batch(
     U_old_2d: NDArray,
     F_old_2d: NDArray,
     udual_2d: NDArray,
-    img_def: NDArray,
+    img_def: NDArray | BSplineImage,
     pre: dict,
     mu: float,
     tol: float,
     max_iter: int,
 ) -> tuple[NDArray, NDArray]:
     """Run batched Gauss-Newton iteration for 2-DOF IC-GN."""
+    img_def = as_bspline_image(img_def)
     N = coords.shape[0]
     h, w = pre["img_h"], pre["img_w"]
     Sy, Sx = pre["Sy"], pre["Sx"]
@@ -655,11 +658,8 @@ def _iterate_2dof_batch(
             if Na == 0:
                 continue
 
-        # --- Single batch map_coordinates ---
-        all_g = map_coordinates(
-            img_def, [v22.ravel(), u22.ravel()],
-            order=3, mode="constant", cval=0.0,
-        )
+        # --- Single batch B-spline sampling ---
+        all_g = sample_bspline(img_def, v22.ravel(), u22.ravel())
         tempg = all_g.reshape(Na, Sy, Sx)
 
         # Masking

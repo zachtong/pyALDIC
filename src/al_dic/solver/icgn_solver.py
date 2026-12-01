@@ -13,7 +13,8 @@ MATLAB/Python differences:
     - MATLAB uses transposed images: ImgRef(x, y) where x = column.
       Python uses standard: img_ref[y, x] where y = row.
     - MATLAB ``ba_interp2_spline(ImgDef, v, u)`` → Python
-      ``scipy.ndimage.map_coordinates(img_def, [y_coords, x_coords], order=3)``.
+      ``sample_bspline`` (the cubic B-spline of ``map_coordinates(order=3)``,
+      prefiltered once per deformed image).
     - MATLAB ``bwselect`` → ``scipy.ndimage.label`` for connected regions.
     - MATLAB ``ndgrid(xrange, yrange)`` → Python ``np.meshgrid(xrange, yrange, indexing='ij')``.
     - This function is performance-critical and a candidate for ``@numba.njit``.
@@ -27,8 +28,9 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.ndimage import map_coordinates, label
+from scipy.ndimage import label
 
+from .bspline_image import BSplineImage, as_bspline_image, sample_bspline
 from .icgn_warp import compose_warp
 
 
@@ -40,7 +42,7 @@ def icgn_solver(
     df_dy: NDArray[np.float64],
     img_ref_mask: NDArray[np.float64],
     img_ref: NDArray[np.float64],
-    img_def: NDArray[np.float64],
+    img_def: NDArray[np.float64] | BSplineImage,
     winsize: int,
     tol: float,
     max_iter: int = 100,
@@ -55,7 +57,8 @@ def icgn_solver(
         df_dy: Reference image y-gradient (H, W).
         img_ref_mask: Binary mask (H, W), 1.0 = valid.
         img_ref: Normalized reference image (H, W).
-        img_def: Normalized deformed image (H, W).
+        img_def: Normalized deformed image (H, W), raw or a prepared
+            :class:`BSplineImage`.
         winsize: Subset size in pixels (full side length = winsize + 1).
         tol: Convergence tolerance.
         max_iter: Maximum Gauss-Newton iterations.
@@ -68,6 +71,7 @@ def icgn_solver(
               max_iter+1 = not converged, max_iter+2 = masked out,
               max_iter+3 = empty subset.
     """
+    img_def = as_bspline_image(img_def)
     h, w = img_ref.shape
     half_w = winsize // 2
 
@@ -145,8 +149,7 @@ def icgn_solver(
             break
 
         # Interpolate deformed image: map_coordinates([row, col]) = [y, x]
-        tempg = map_coordinates(img_def, [v22.ravel(), u22.ravel()],
-                                order=3, mode='constant', cval=0.0)
+        tempg = sample_bspline(img_def, v22.ravel(), u22.ravel())
         tempg = tempg.reshape(ny, nx)
 
         # Mask handling for deformed image

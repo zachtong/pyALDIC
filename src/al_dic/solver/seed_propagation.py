@@ -21,6 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ..utils.region_analysis import NodeRegionMap
+from .bspline_image import BSplineImage, as_bspline_image
 from .local_icgn import LocalICGNContext, local_icgn_solve_subset
 
 
@@ -435,7 +436,7 @@ def _solve_single_node(
     node_idx: int,
     u0: float,
     v0: float,
-    g_img: NDArray[np.float64],
+    g_img: BSplineImage,
     tol: float,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], int]:
     """Run IC-GN on one node. Returns (U (2,), F (4,), conv_iter)."""
@@ -651,7 +652,7 @@ def propagate_from_seeds(
     seed_set: SeedSet,
     adjacency: list[set[int]],
     f_img: NDArray[np.float64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     search_radius: int,
     tol: float,
     node_region_map: NodeRegionMap | None = None,
@@ -683,7 +684,7 @@ def propagate_from_seeds(
         seed_set: Seeds + thresholds (ncc_threshold, max_bfs_depth).
         adjacency: Output of build_node_adjacency for the same mesh.
         f_img: Reference image.
-        g_img: Deformed image.
+        g_img: Deformed image, raw or a prepared :class:`BSplineImage`.
         search_radius: Initial single-point NCC search radius for seeds.
             Auto-expands on clipped peaks.
         tol: IC-GN convergence tolerance (same as local_icgn).
@@ -709,6 +710,10 @@ def propagate_from_seeds(
     n = ctx.n_nodes
     max_iter = ctx.max_iter
     winsize = ctx.winsize
+    # The seed searches correlate pixels; IC-GN samples the B-spline,
+    # prefiltered once for every seed and BFS layer of this frame.
+    g_spline = as_bspline_image(g_img)
+    g_pixels = g_spline.pixels
 
     if node_region_map is not None:
         _validate_multi_region_seeds(seed_set, node_region_map, n)
@@ -735,7 +740,7 @@ def propagate_from_seeds(
         )
         try:
             fft_result = _bootstrap_seed_fft(
-                f_img, g_img, seed_xy, winsize, search_radius,
+                f_img, g_pixels, seed_xy, winsize, search_radius,
                 seed.user_hint_uv, seed_set.ncc_threshold,
             )
         except SeedNCCBelowThreshold as exc:
@@ -745,7 +750,7 @@ def propagate_from_seeds(
         U_seed, F_seed, iter_seed = _solve_single_node(
             ctx, seed.node_idx,
             float(fft_result.du), float(fft_result.dv),
-            g_img, tol,
+            g_spline, tol,
         )
         n_solve_calls += 1
         if iter_seed > max_iter:
@@ -781,7 +786,7 @@ def propagate_from_seeds(
                 coordinates_fem=ctx.coordinates_fem,
                 elements_fem=np.empty((0, 8), dtype=np.int64),
                 node_region_map=node_region_map,
-                f_img=f_img, g_img=g_img, mask=np.asarray(mask),
+                f_img=f_img, g_img=g_pixels, mask=np.asarray(mask),
                 winsize=winsize,
                 search_radius=search_radius,
                 config=ap_config,
@@ -855,7 +860,7 @@ def propagate_from_seeds(
 
         idx_arr = np.asarray(frontier, dtype=np.int64)
         U_sub, F_sub, conv_sub = local_icgn_solve_subset(
-            ctx, idx_arr, U0_subset, g_img, tol,
+            ctx, idx_arr, U0_subset, g_spline, tol,
         )
         n_solve_calls += 1
 

@@ -26,6 +26,7 @@ from numpy.typing import NDArray
 
 from ..utils.region_analysis import precompute_node_regions
 from .integer_search import _centered_arange
+from .bspline_image import BSplineImage, as_bspline_image
 from .local_icgn import local_icgn_precompute
 
 logger = logging.getLogger(__name__)
@@ -168,7 +169,7 @@ def compute_seed_prop_init_guess(
     state: SeedPropagationState,
     dic_mesh: DICMesh,
     f_img: NDArray[np.float64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     f_mask: NDArray[np.float64],
     Df: ImageGradients,
     para: DICPara,
@@ -200,6 +201,9 @@ def compute_seed_prop_init_guess(
     from .seed_auto_place import AutoPlaceConfig, auto_place_seeds_on_mesh
 
     n_nodes = dic_mesh.coordinates_fem.shape[0]
+    # Auto-place correlates pixels; propagation also runs IC-GN on the
+    # B-spline, which is prefiltered here once for the whole frame.
+    g_spline = as_bspline_image(g_img)
 
     adjacency = node_adjacency_for(state, dic_mesh.elements_fem, n_nodes)
 
@@ -240,7 +244,7 @@ def compute_seed_prop_init_guess(
                 elements_fem=dic_mesh.elements_fem,
                 node_region_map=region_map,
                 f_img=f_img,
-                g_img=g_img,
+                g_img=g_spline.pixels,
                 mask=f_mask,
                 winsize=para.winsize,
                 search_radius=int(para.size_of_fft_search_region),
@@ -290,7 +294,7 @@ def compute_seed_prop_init_guess(
             elements_fem=dic_mesh.elements_fem,
             node_region_map=region_map,
             f_img=f_img,
-            g_img=g_img,
+            g_img=g_spline.pixels,
             mask=f_mask,
             winsize=para.winsize,
             search_radius=int(para.size_of_fft_search_region),
@@ -327,7 +331,7 @@ def compute_seed_prop_init_guess(
         state.current_seeds,
         adjacency,
         f_img,
-        g_img,
+        g_spline,
         search_radius=para.size_of_fft_search_region,
         tol=tol,
         node_region_map=region_map,

@@ -30,7 +30,7 @@ from __future__ import annotations
 import numpy as np
 
 from .._numba_compat import JIT_CACHE, njit, prange
-from .numba_kernels import _bicubic_interp
+from .numba_kernels import _bspline_interp
 
 N_PAR = 12
 
@@ -169,7 +169,7 @@ def _scaled_cholesky(hess, scale, chol, pivot_min):
 def _refine_node(
     x0, y0, p,
     ref_sub, gx_sub, gy_sub, bw, XX, YY, meanf, bottomf,
-    img_def, tol_px, max_iter, min_fill, pivot_min,
+    coef_def, tol_px, max_iter, min_fill, pivot_min,
 ):
     """Second-order IC-GN at one node, starting from ``p`` (12,).
 
@@ -179,7 +179,7 @@ def _refine_node(
         (iterations, status, znssd). ``znssd`` is the ZNSSD of the last
         evaluated residual (NaN when the node was refused before any).
     """
-    h, w = img_def.shape
+    h, w = coef_def.shape
     Sy, Sx = ref_sub.shape
 
     # --- Footprint: connected pixels and their reach from the centre ---
@@ -256,7 +256,7 @@ def _refine_node(
                         or (not (yw >= _MARGIN)) or yw > h - 1 - _MARGIN:
                     p[:] = start
                     return it, STATUS_OUT_OF_IMAGE, np.nan
-                g[i, j] = _bicubic_interp(img_def, yw, xw, h, w)
+                g[i, j] = _bspline_interp(coef_def, yw, xw, h, w)
 
         # --- ZNSSD statistics of the deformed subset ---
         n_valid = 0
@@ -383,7 +383,7 @@ def _refine_node(
 def icgn2_refine_parallel(
     coords, p_all, active,
     ref_all, gx_all, gy_all, mask_all, XX_all, YY_all, meanf_all, bottomf_all,
-    img_def, tol_px, max_iter, min_fill, pivot_min,
+    coef_def, tol_px, max_iter, min_fill, pivot_min,
 ):
     """Second-order refinement of every active node, in parallel.
 
@@ -395,7 +395,8 @@ def icgn2_refine_parallel(
         ref_all, gx_all, gy_all, mask_all, XX_all, YY_all: (N, Sy, Sx)
             arrays of the first-order precompute.
         meanf_all, bottomf_all: (N,) reference ZNSSD statistics.
-        img_def: (H, W) deformed image.
+        coef_def: (H, W) cubic B-spline coefficients of the deformed
+            image (``BSplineImage.coef``).
         tol_px: stop when an update moves no subset pixel by more than this.
         max_iter: iteration cap.
         min_fill: minimum connected fraction of the window.
@@ -419,7 +420,7 @@ def icgn2_refine_parallel(
             coords[i, 0], coords[i, 1], p_out[i],
             ref_all[i], gx_all[i], gy_all[i], mask_all[i], XX_all[i], YY_all[i],
             meanf_all[i], bottomf_all[i],
-            img_def, tol_px, max_iter, min_fill, pivot_min,
+            coef_def, tol_px, max_iter, min_fill, pivot_min,
         )
         iters[i] = it
         status[i] = st
@@ -432,7 +433,7 @@ def icgn2_refine_parallel(
 def first_order_znssd_parallel(
     coords, u_2d, f_2d, active,
     ref_all, mask_all, XX_all, YY_all, meanf_all, bottomf_all,
-    img_def,
+    coef_def,
 ):
     """ZNSSD of the first-order match at every active node.
 
@@ -446,7 +447,7 @@ def first_order_znssd_parallel(
         ZNSSD is NaN for inactive nodes and for a warp that leaves the image.
     """
     n = coords.shape[0]
-    h, w = img_def.shape
+    h, w = coef_def.shape
     Sy = ref_all.shape[1]
     Sx = ref_all.shape[2]
     znssd = np.full(n, np.nan)
@@ -478,7 +479,7 @@ def first_order_znssd_parallel(
                         or (not (yw >= _MARGIN)) or yw > h - 1 - _MARGIN:
                     ok = False
                     break
-                g[a, b] = _bicubic_interp(img_def, yw, xw, h, w)
+                g[a, b] = _bspline_interp(coef_def, yw, xw, h, w)
                 count += 1
             if not ok:
                 break

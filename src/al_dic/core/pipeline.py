@@ -70,6 +70,7 @@ from ..mesh.mark_bridging import trimmed_keep_indices
 from ..mesh.mesh_setup import mesh_setup
 from ..mesh.rasterize import crack_mask_from_deformed
 from ..mesh.refinement import RefinementContext, RefinementPolicy, refine_mesh
+from ..solver.bspline_image import BSplineImage
 from ..solver.init_disp import init_disp
 from ..solver.integer_search import integer_search, integer_search_pyramid
 from ..solver.local_icgn import local_icgn_full
@@ -1151,13 +1152,15 @@ def run_aldic(
         # --- Load deformed image ---
         g_mask = masks[frame_idx].astype(np.float64)
         # FFT search and IC-GN both want the unmasked deformed frame
-        # (masking zeros corrupts NCC near ROI boundaries). They both
-        # treat the input as read-only — verified: integer_search casts
-        # to float32 internally, IC-GN samples via map_coordinates.
-        # Share a single copy instead of allocating two identical
-        # buffers per frame (saves ~134 MB per frame at 4096²).
+        # (masking zeros corrupts NCC near ROI boundaries). The FFT search
+        # correlates the pixels (read-only: integer_search casts to float32
+        # internally). IC-GN samples the frame's cubic B-spline: its
+        # coefficients are computed once here and shared by S4, every S6
+        # iteration, the second-order stage and seed propagation. They
+        # cost one more frame-sized float64 buffer (~134 MB at 4096²);
+        # g_img_icgn.pixels is g_img_fft itself, not a copy.
         g_img_fft = provider.get_normalized(frame_idx).copy()
-        g_img_icgn = g_img_fft
+        g_img_icgn = BSplineImage.from_pixels(g_img_fft)
         para = replace(para, img_ref_mask=f_mask)
 
         # Per-frame mesh independence when refinement policy is active.

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from .bspline_image import BSplineImage, as_bspline_image
 from .icgn2_kernels import (
     N_PAR, STATUS_ILL_CONDITIONED, STATUS_NON_FINITE, STATUS_NOT_CONVERGED,
     STATUS_NOT_RUN, STATUS_OK, STATUS_OUT_OF_IMAGE, STATUS_TOO_FEW_PIXELS,
@@ -125,7 +126,7 @@ def refine_shape_order(
     U_2d: NDArray[np.float64],
     F_2d: NDArray[np.float64],
     conv_iter: NDArray[np.int64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     tol: float,
     *,
     select: NDArray[np.bool_] | None = None,
@@ -138,7 +139,7 @@ def refine_shape_order(
         F_2d: (N, 4) first-order gradients ``[ux, vx, uy, vy]``.
         conv_iter: (N,) first-order iteration counts (``> ctx.max_iter``
             marks a node that did not converge).
-        g_img: Deformed image (H, W).
+        g_img: Deformed image (H, W), raw or a prepared :class:`BSplineImage`.
         tol: The first-order tolerance (``DICPara.tol``).
         select: Optional (N,) bool; only these nodes may be refined.
             ``None`` refines every solved node.
@@ -170,7 +171,7 @@ def refine_shape_order(
             np.round(ctx.coordinates_fem).astype(np.float64), start, active,
             pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
             pre["XX_all"], pre["YY_all"], pre["meanf_all"], pre["bottomf_all"],
-            np.ascontiguousarray(g_img, dtype=np.float64),
+            as_bspline_image(g_img).coef,
             SECOND_TOL_FACTOR * tol, ctx.max_iter, MIN_FILL_SECOND, PIVOT_MIN,
         )
     except Exception:

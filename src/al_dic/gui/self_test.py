@@ -158,9 +158,9 @@ def check_numba() -> str:
 
     # Force a parallel=True kernel to compile so the threading layer resolves.
     t0 = time.perf_counter()
-    nk._cubic_weight(0.25)
+    nk._bspline_weight(0.25)
     img = np.ascontiguousarray(np.random.default_rng(0).random((64, 64)))
-    nk._bicubic_interp(img, 12.5, 12.5, 64, 64)
+    nk._bspline_interp(img, 12.5, 12.5, 64, 64)
     cold = time.perf_counter() - t0
 
     threads = numba.get_num_threads()

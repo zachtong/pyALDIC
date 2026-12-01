@@ -6,6 +6,25 @@ and versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Sub-pixel matching now reads the deformed image through a cubic
+  B-spline.** The solver used Catmull-Rom cubic convolution, which carries
+  a small systematic error that depends on the sub-pixel part of the
+  displacement: about 0.025 px on a speckle of 3 to 4 px, against 0.004 px
+  now. One image pair pays it once, but a run that updates the reference
+  frame (incremental mode, or a schedule with several references) pays it
+  at every update, and in the same direction while the specimen keeps
+  moving the same way, so it adds up to a drift. The B-spline is the
+  interpolant of the original MATLAB code and of the solver's own NumPy
+  fallback, which now give the same values as the default path. Matching
+  itself is as fast as before; each deformed frame is filtered once
+  (about 0.1 s at 2048 x 2448 pixels, 0.6 s at 4096 x 4096) and needs one
+  more frame-sized buffer of memory. Results change by a few
+  hundredths of a pixel. In scripts, functions that take the deformed image
+  accept it as before; `al_dic.solver.bspline_image.BSplineImage` lets a
+  caller filter it once for many calls.
+
 ## [1.1.0] — 2026-11-24
 
 ### Added

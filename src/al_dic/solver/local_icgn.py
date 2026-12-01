@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from ..core.data_structures import DICPara, ImageGradients
 from ..utils.outlier_detection import detect_bad_points, fill_nan_idw
+from .bspline_image import BSplineImage, as_bspline_image
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ def local_icgn(
     coordinates_fem: NDArray[np.float64],
     Df: ImageGradients,
     f_img: NDArray[np.float64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     para: DICPara,
     tol: float,
     n_workers: int | None = None,
@@ -107,7 +108,8 @@ def local_icgn(
         coordinates_fem: Node coordinates (n_nodes, 2), [x, y].
         Df: Reference image gradients.
         f_img: Reference image (H, W).
-        g_img: Deformed image (H, W).
+        g_img: Deformed image (H, W), raw or already prepared as a
+            :class:`BSplineImage` (a raw array is prefiltered here).
         para: DIC parameters.
         tol: Convergence tolerance.
         n_workers: Unused (kept for API compatibility).
@@ -157,7 +159,7 @@ def local_icgn_full(
     coordinates_fem: NDArray[np.float64],
     Df: ImageGradients,
     f_img: NDArray[np.float64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     para: DICPara,
     tol: float,
     n_workers: int | None = None,
@@ -179,6 +181,9 @@ def local_icgn_full(
     """
     t0 = time.perf_counter()
 
+    # Prefilter once: the first-order solve, the prediction and the
+    # second-order stage all sample this frame.
+    g_img = as_bspline_image(g_img)
     if ctx is None:
         ctx = local_icgn_precompute(coordinates_fem, Df, f_img, para)
     U0_2d = U0.reshape(-1, 2)
@@ -259,7 +264,7 @@ def local_icgn_solve_subset(
     ctx: LocalICGNContext,
     node_indices: NDArray[np.int64] | None,
     U0_subset_2d: NDArray[np.float64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     tol: float,
 ) -> tuple[
     NDArray[np.float64], NDArray[np.float64], NDArray[np.int64],
@@ -273,7 +278,9 @@ def local_icgn_solve_subset(
         U0_subset_2d: Initial displacement guess, shape
             (len(node_indices), 2) or (ctx.n_nodes, 2) when node_indices
             is None. Interleaved layout (u, v) per row.
-        g_img: Deformed image (H, W).
+        g_img: Deformed image (H, W), raw or prepared as a
+            :class:`BSplineImage`. A raw array is prefiltered on every call;
+            prepare it once when solving the same frame repeatedly.
         tol: Convergence tolerance.
 
     Returns:
@@ -288,7 +295,8 @@ def local_icgn_solve_subset(
         pre_sub = _slice_pre(ctx.pre, node_indices, ctx.n_nodes)
 
     return _dispatch_6dof(
-        coords_sub, U0_subset_2d, g_img, pre_sub, tol, ctx.max_iter,
+        coords_sub, U0_subset_2d, as_bspline_image(g_img), pre_sub, tol,
+        ctx.max_iter,
     )
 
 
@@ -350,6 +358,7 @@ def local_icgn_postprocess(
 
 def _dispatch_6dof(coords, U0_2d, img_def, pre, tol, max_iter):
     """Try Numba prange, then batch vectorized, then sequential."""
+    img_def = as_bspline_image(img_def)
     N = coords.shape[0]
 
     # --- Try Numba (always preferred; JIT is cached to disk after first run) ---
@@ -364,7 +373,7 @@ def _dispatch_6dof(coords, U0_2d, img_def, pre, tol, max_iter):
                     pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
                     pre["XX_all"], pre["YY_all"], pre["H_all"],
                     pre["meanf_all"], pre["bottomf_all"],
-                    pre["valid"], img_def, tol, max_iter,
+                    pre["valid"], img_def.coef, tol, max_iter,
                 )
                 U_2d = P_out[:, 4:6]
                 F_2d = P_out[:, :4]
@@ -399,7 +408,6 @@ def _sequential_6dof(coords, U0_2d, img_def, pre, tol, max_iter):
     from .icgn_solver import icgn_solver
 
     N = coords.shape[0]
-    h, w = img_def.shape
     winsize = pre["Sx"] - 1  # Sx = winsize + 1
 
     U_2d = U0_2d.copy()

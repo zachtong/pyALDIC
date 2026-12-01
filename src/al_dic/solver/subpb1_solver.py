@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 from ..core.data_structures import DICPara, ImageGradients
 from ..utils.outlier_detection import detect_bad_points, fill_nan_idw
+from .bspline_image import BSplineImage, as_bspline_image
 
 
 def precompute_subpb1(
@@ -76,7 +77,7 @@ def subpb1_solver(
     coordinates_fem: NDArray[np.float64],
     Df: ImageGradients,
     f_img: NDArray[np.float64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     mu: float,
     beta: float,
     para: DICPara,
@@ -94,7 +95,9 @@ def subpb1_solver(
         coordinates_fem: Node coordinates (n_nodes, 2).
         Df: Reference image gradients.
         f_img: Reference image (H, W).
-        g_img: Deformed image (H, W).
+        g_img: Deformed image (H, W), raw or a prepared
+            :class:`BSplineImage`. Prepare it once per frame: this is
+            called at every ADMM iteration.
         mu: ADMM image-matching weight.
         beta: ADMM penalty parameter.
         para: DIC parameters.
@@ -139,7 +142,7 @@ def subpb1_solver(
     # Dispatch to best available backend
     U_2d, conv_iter = _dispatch_2dof(
         coordinates_fem, U_old_2d, F_old_2d, udual_2d,
-        g_img, pre, mu, tol, max_iter,
+        as_bspline_image(g_img), pre, mu, tol, max_iter,
     )
 
     solve_time = time.perf_counter() - t0
@@ -168,6 +171,7 @@ def subpb1_solver(
 def _dispatch_2dof(coords, U_old_2d, F_old_2d, udual_2d, img_def, pre,
                    mu, tol, max_iter):
     """Try Numba prange, then batch vectorized, then sequential."""
+    img_def = as_bspline_image(img_def)
     # --- Try Numba (skip for very small N to avoid import/JIT overhead) ---
     N = coords.shape[0]
     if N >= 50:
@@ -180,7 +184,7 @@ def _dispatch_2dof(coords, U_old_2d, F_old_2d, udual_2d, img_def, pre,
                     pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
                     pre["XX_all"], pre["YY_all"], pre["H2_img_all"],
                     pre["meanf_all"], pre["bottomf_all"],
-                    pre["valid"], img_def, mu, tol, max_iter,
+                    pre["valid"], img_def.coef, mu, tol, max_iter,
                 )
                 return U_out, conv_iter
         except Exception:

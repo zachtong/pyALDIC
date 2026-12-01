@@ -1,7 +1,11 @@
 """Numba-compiled IC-GN kernels for maximum performance.
 
-Provides @njit compiled bicubic interpolation and IC-GN solvers that
-run without the GIL, enabling true multi-core parallelism via prange.
+Provides @njit compiled cubic B-spline interpolation and IC-GN solvers
+that run without the GIL, enabling true multi-core parallelism via prange.
+
+The kernels sample the deformed image through its cubic B-spline
+coefficients (``bspline_image.BSplineImage.coef``), never through the raw
+pixels: pass ``coef_def``, computed once per deformed frame.
 
 Falls back gracefully if Numba is not installed.
 """
@@ -17,25 +21,36 @@ from .._numba_compat import HAS_NUMBA, JIT_CACHE, njit, prange
 
 
 # ---------------------------------------------------------------------------
-# Bicubic interpolation (Catmull-Rom, a = -0.5)
+# Cubic B-spline interpolation
 # ---------------------------------------------------------------------------
+# Until 1.1 this was Catmull-Rom cubic convolution on the raw pixels. On a
+# 3-4 px speckle that carries a systematic sub-pixel bias of 0.025 px, paid
+# again at every reference update. The prefiltered cubic B-spline (what the
+# NumPy fallbacks and the original MATLAB code use) gives 0.004 px in the
+# same test (tests/test_solver/test_bspline_interpolant.py) at the same cost
+# per sample (16 taps).
 
 @njit(cache=JIT_CACHE)
-def _cubic_weight(t):
-    """Catmull-Rom cubic interpolation weight."""
+def _bspline_weight(t):
+    """Centred cubic B-spline basis function."""
     at = abs(t)
-    if at <= 1.0:
-        return (1.5 * at - 2.5) * at * at + 1.0
-    elif at <= 2.0:
-        return ((-0.5 * at + 2.5) * at - 4.0) * at + 2.0
+    if at < 1.0:
+        return 2.0 / 3.0 - at * at + 0.5 * at * at * at
+    elif at < 2.0:
+        r = 2.0 - at
+        return r * r * r / 6.0
     return 0.0
 
 
 @njit(cache=JIT_CACHE)
-def _bicubic_interp(img, y, x, h, w):
-    """Bicubic interpolation at a single point (y, x).
+def _bspline_interp(coef, y, x, h, w):
+    """Cubic B-spline value at a single point (y, x).
 
-    Uses Catmull-Rom kernel (a=-0.5). Returns 0.0 for out-of-bounds.
+    ``coef`` are the cubic B-spline coefficients of the image (see
+    ``bspline_image.BSplineImage``), not its pixels. Inside
+    [1, w - 2] x [1, h - 2] every tap with a nonzero weight lies in the
+    image, so the value equals ``map_coordinates(pixels, order=3,
+    mode="constant")``. Returns 0.0 outside that range.
     """
     if x < 1.0 or x > w - 2.0 or y < 1.0 or y > h - 2.0:
         return 0.0
@@ -47,16 +62,16 @@ def _bicubic_interp(img, y, x, h, w):
 
     val = 0.0
     for jj in range(-1, 3):
-        wy = _cubic_weight(fy - jj)
+        wy = _bspline_weight(fy - jj)
         yy = iy + jj
         if yy < 0 or yy >= h:
             continue
         for ii in range(-1, 3):
-            wx = _cubic_weight(fx - ii)
+            wx = _bspline_weight(fx - ii)
             xx = ix + ii
             if xx < 0 or xx >= w:
                 continue
-            val += wy * wx * img[yy, xx]
+            val += wy * wx * coef[yy, xx]
 
     return val
 
@@ -70,7 +85,7 @@ def _icgn_6dof_single(
     x0, y0, u0, v0,
     ref_subset, gx_subset, gy_subset, bw_mask,
     XX, YY, H, meanf, bottomf,
-    img_def, tol, max_iter, h, w, Sy, Sx,
+    coef_def, tol, max_iter, h, w, Sy, Sx,
 ):
     """Full 6-DOF IC-GN iteration for a single node, compiled to native code.
 
@@ -106,7 +121,7 @@ def _icgn_6dof_single(
                     out_of_bounds = True
                     break
 
-                tempg[i, j] = _bicubic_interp(img_def, v22, u22, h, w)
+                tempg[i, j] = _bspline_interp(coef_def, v22, u22, h, w)
 
             if out_of_bounds:
                 break
@@ -274,7 +289,7 @@ def _icgn_2dof_single(
     udual0, udual1,
     ref_subset, gx_subset, gy_subset, bw_mask,
     XX, YY, H2_img, meanf, bottomf,
-    img_def, mu, tol, max_iter, h, w, Sy, Sx,
+    coef_def, mu, tol, max_iter, h, w, Sy, Sx,
 ):
     """2-DOF IC-GN for ADMM subpb1 at a single node."""
     P = np.zeros(6)
@@ -319,7 +334,7 @@ def _icgn_2dof_single(
                 if u22 < margin or u22 > w - 1 - margin or v22 < margin or v22 > h - 1 - margin:
                     out_of_bounds = True
                     break
-                tempg[i, j] = _bicubic_interp(img_def, v22, u22, h, w)
+                tempg[i, j] = _bspline_interp(coef_def, v22, u22, h, w)
             if out_of_bounds:
                 break
 
@@ -421,7 +436,7 @@ def icgn_6dof_parallel(
     coords, u0s, v0s,
     ref_subsets, gx_subsets, gy_subsets, bw_masks,
     XX_all, YY_all, H_all, meanf_all, bottomf_all,
-    valid, img_def, tol, max_iter,
+    valid, coef_def, tol, max_iter,
 ):
     """Parallel IC-GN 6-DOF dispatch across all nodes using Numba prange.
 
@@ -435,7 +450,8 @@ def icgn_6dof_parallel(
         H_all: (N, 6, 6) pre-built Hessians.
         meanf_all, bottomf_all: (N,) reference ZNSSD stats.
         valid: (N,) boolean mask for valid nodes.
-        img_def: (H, W) deformed image.
+        coef_def: (H, W) cubic B-spline coefficients of the deformed
+            image (``BSplineImage.coef``).
         tol: Convergence tolerance.
         max_iter: Maximum iterations.
 
@@ -443,7 +459,7 @@ def icgn_6dof_parallel(
         (P_out, conv_iter): (N, 6) parameters and (N,) iteration counts.
     """
     N = coords.shape[0]
-    h, w = img_def.shape
+    h, w = coef_def.shape
     Sy = ref_subsets.shape[1]
     Sx = ref_subsets.shape[2]
 
@@ -461,7 +477,7 @@ def icgn_6dof_parallel(
             ref_subsets[i], gx_subsets[i], gy_subsets[i], bw_masks[i],
             XX_all[i], YY_all[i], H_all[i],
             meanf_all[i], bottomf_all[i],
-            img_def, tol, max_iter, h, w, Sy, Sx,
+            coef_def, tol, max_iter, h, w, Sy, Sx,
         )
 
         P_out[i] = P
@@ -475,7 +491,7 @@ def icgn_2dof_parallel(
     coords, U_old_2d, F_old_2d, udual_2d,
     ref_subsets, gx_subsets, gy_subsets, bw_masks,
     XX_all, YY_all, H2_img_all, meanf_all, bottomf_all,
-    valid, img_def, mu, tol, max_iter,
+    valid, coef_def, mu, tol, max_iter,
 ):
     """Parallel IC-GN 2-DOF dispatch for ADMM subpb1.
 
@@ -483,7 +499,7 @@ def icgn_2dof_parallel(
         (U_out, conv_iter): (N, 2) displacements and (N,) iteration counts.
     """
     N = coords.shape[0]
-    h, w = img_def.shape
+    h, w = coef_def.shape
     Sy = ref_subsets.shape[1]
     Sx = ref_subsets.shape[2]
 
@@ -505,7 +521,7 @@ def icgn_2dof_parallel(
             ref_subsets[i], gx_subsets[i], gy_subsets[i], bw_masks[i],
             XX_all[i], YY_all[i], H2_img_all[i],
             meanf_all[i], bottomf_all[i],
-            img_def, mu, tol, max_iter, h, w, Sy, Sx,
+            coef_def, mu, tol, max_iter, h, w, Sy, Sx,
         )
 
         U_out[i, 0] = u

@@ -17,6 +17,10 @@ except ImportError:
 
 pytestmark = pytest.mark.skipif(not HAS_NUMBA, reason="Numba not installed")
 
+# Numba vs NumPy-batch IC-GN: same interpolant, same iterations; the values
+# differ only by floating-point summation order.
+ATOL_PATHS = 1e-9
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -35,6 +39,12 @@ def _make_gradients(img):
     dx[:, 1:-1] = (img[:, 2:] - img[:, :-2]) / 2.0
     dy[1:-1, :] = (img[2:, :] - img[:-2, :]) / 2.0
     return dx, dy
+
+
+def _coef(img):
+    """B-spline coefficients: what the Numba IC-GN kernels sample."""
+    from al_dic.solver.bspline_image import BSplineImage
+    return BSplineImage.from_pixels(img).coef
 
 
 def _make_interior_coords(size=128, n=4, step=None):
@@ -165,14 +175,17 @@ class TestICGN6DOFConsistency:
             pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
             pre["XX_all"], pre["YY_all"], pre["H_all"],
             pre["meanf_all"], pre["bottomf_all"],
-            pre["valid"], img.copy(), 1e-4, 50,
+            pre["valid"], _coef(img), 1e-4, 50,
         )
         U_numba = P_numba[:, 4:6]
 
+        # Both paths sample the same cubic B-spline; only the summation
+        # order differs.
+        np.testing.assert_array_equal(conv_batch[pre["valid"]], conv_numba[pre["valid"]])
         for i in range(n):
             if pre["valid"][i]:
                 np.testing.assert_allclose(
-                    U_batch[i], U_numba[i], atol=1e-4,
+                    U_batch[i], U_numba[i], atol=ATOL_PATHS,
                     err_msg=f"6-DOF displacement mismatch at node {i}",
                 )
 
@@ -215,48 +228,16 @@ class TestICGN2DOFConsistency:
             pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
             pre["XX_all"], pre["YY_all"], pre["H2_img_all"],
             pre["meanf_all"], pre["bottomf_all"],
-            pre["valid"], img.copy(), mu, 1e-4, 50,
+            pre["valid"], _coef(img), mu, 1e-4, 50,
         )
 
+        np.testing.assert_array_equal(conv_batch[pre["valid"]], conv_numba[pre["valid"]])
         for i in range(n):
             if pre["valid"][i]:
                 np.testing.assert_allclose(
-                    U_batch[i], U_numba[i], atol=1e-4,
+                    U_batch[i], U_numba[i], atol=ATOL_PATHS,
                     err_msg=f"2-DOF displacement mismatch at node {i}",
                 )
-
-
-# ---------------------------------------------------------------------------
-# Bicubic interpolation tests
-# ---------------------------------------------------------------------------
-
-class TestBicubicInterp:
-    def test_vs_map_coordinates(self):
-        """Numba bicubic should match scipy map_coordinates (order=3)."""
-        from al_dic.solver.numba_kernels import _bicubic_interp
-        from scipy.ndimage import map_coordinates
-
-        img = _make_speckle(64)
-        h, w = img.shape
-
-        # Test at a few interior points
-        test_pts = [(20.3, 30.7), (40.5, 25.2), (15.8, 50.1)]
-        for y, x in test_pts:
-            numba_val = _bicubic_interp(img, y, x, h, w)
-            scipy_val = map_coordinates(img, [[y], [x]], order=3, mode="constant")[0]
-            assert abs(numba_val - scipy_val) < 0.05, \
-                f"Mismatch at ({y}, {x}): numba={numba_val}, scipy={scipy_val}"
-
-    def test_oob_returns_zero(self):
-        """Out-of-bounds interpolation should return 0."""
-        from al_dic.solver.numba_kernels import _bicubic_interp
-
-        img = _make_speckle(64)
-        h, w = img.shape
-
-        assert _bicubic_interp(img, -1.0, 30.0, h, w) == 0.0
-        assert _bicubic_interp(img, 30.0, -1.0, h, w) == 0.0
-        assert _bicubic_interp(img, 0.5, 30.0, h, w) == 0.0  # < 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -328,7 +309,7 @@ class TestKnownTranslation:
             pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
             pre["XX_all"], pre["YY_all"], pre["H_all"],
             pre["meanf_all"], pre["bottomf_all"],
-            pre["valid"], img_def, 1e-4, 100,
+            pre["valid"], _coef(img_def), 1e-4, 100,
         )
 
         if pre["valid"][0]:
@@ -363,30 +344,9 @@ class TestKnownTranslation:
             pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
             pre["XX_all"], pre["YY_all"], pre["H2_img_all"],
             pre["meanf_all"], pre["bottomf_all"],
-            pre["valid"], img_def, 1e-3, 1e-4, 100,
+            pre["valid"], _coef(img_def), 1e-3, 1e-4, 100,
         )
 
         if pre["valid"][0]:
             assert abs(U_out[0, 0] - shift_x) < 0.5
             assert abs(U_out[0, 1] - shift_y) < 0.5
-
-
-# ---------------------------------------------------------------------------
-# Cubic weight symmetry
-# ---------------------------------------------------------------------------
-
-class TestCubicWeight:
-    def test_symmetry(self):
-        """Cubic weight should be symmetric: w(t) == w(-t)."""
-        from al_dic.solver.numba_kernels import _cubic_weight
-
-        for t in [0.0, 0.3, 0.7, 1.0, 1.3, 1.7, 2.0, 2.5]:
-            assert _cubic_weight(t) == pytest.approx(_cubic_weight(-t))
-
-    def test_unity_at_zero(self):
-        from al_dic.solver.numba_kernels import _cubic_weight
-        assert _cubic_weight(0.0) == pytest.approx(1.0)
-
-    def test_zero_at_two(self):
-        from al_dic.solver.numba_kernels import _cubic_weight
-        assert _cubic_weight(2.0) == pytest.approx(0.0)

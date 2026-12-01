@@ -14,15 +14,17 @@ MATLAB/Python differences:
     - Same image coordinate conventions as icgn_solver.py.
     - The 2x2 Hessian: H = 2*H_image/bottomf^2 + mu*I
     - The gradient includes ADMM penalty: b += mu*(U - UOld - vdual)
-    - MATLAB ``ba_interp2_spline`` → ``scipy.ndimage.map_coordinates``.
+    - MATLAB ``ba_interp2_spline`` → ``sample_bspline`` (cubic B-spline,
+      prefiltered once per deformed image).
 """
 
 from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.ndimage import map_coordinates, label
+from scipy.ndimage import label
 
+from .bspline_image import BSplineImage, as_bspline_image, sample_bspline
 from .icgn_warp import compose_warp
 
 
@@ -35,7 +37,7 @@ def icgn_subpb1(
     df_dy: NDArray[np.float64],
     img_ref_mask: NDArray[np.float64],
     img_ref: NDArray[np.float64],
-    img_def: NDArray[np.float64],
+    img_def: NDArray[np.float64] | BSplineImage,
     winsize_x: int,
     winsize_y: int,
     mu: float,
@@ -58,7 +60,8 @@ def icgn_subpb1(
         df_dy: Reference image y-gradient (H, W).
         img_ref_mask: Binary mask (H, W), 1.0 = valid.
         img_ref: Normalized reference image (H, W).
-        img_def: Normalized deformed image (H, W).
+        img_def: Normalized deformed image (H, W), raw or a prepared
+            :class:`BSplineImage`.
         winsize_x: Subset half-width in x.
         winsize_y: Subset half-width in y.
         mu: ADMM penalty parameter.
@@ -70,6 +73,7 @@ def icgn_subpb1(
         (U, step) where U = [Ux, Uy] and step = iteration count.
         step > max_iter indicates failure.
     """
+    img_def = as_bspline_image(img_def)
     h, w = img_ref.shape
     half_wx = winsize_x // 2
     half_wy = winsize_y // 2
@@ -154,8 +158,7 @@ def icgn_subpb1(
             break
 
         # Interpolate deformed image
-        tempg = map_coordinates(img_def, [v22.ravel(), u22.ravel()],
-                                order=3, mode='constant', cval=0.0)
+        tempg = sample_bspline(img_def, v22.ravel(), u22.ravel())
         tempg = tempg.reshape(ny, nx)
 
         # Mask handling

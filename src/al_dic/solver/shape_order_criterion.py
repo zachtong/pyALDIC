@@ -39,6 +39,7 @@ from numpy.typing import NDArray
 
 from .._numba_compat import JIT_CACHE, njit, prange
 from ..strain.platefit_kernel import _seg_hits_mask, build_neighbor_cache
+from .bspline_image import BSplineImage, as_bspline_image
 from .icgn2_kernels import first_order_znssd_parallel
 from .local_icgn import LocalICGNContext, _detect_bad_points
 
@@ -400,7 +401,7 @@ def _noise_and_sigma(
     U_2d: NDArray[np.float64],
     F_2d: NDArray[np.float64],
     usable: NDArray[np.bool_],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
 ) -> tuple[float, NDArray[np.float64]]:
     """Image-noise estimate and predicted first-order random error per node."""
     pre = ctx.pre
@@ -411,7 +412,7 @@ def _noise_and_sigma(
         np.ascontiguousarray(usable, dtype=np.bool_),
         pre["ref_all"], pre["mask_all"], pre["XX_all"], pre["YY_all"],
         pre["meanf_all"], pre["bottomf_all"],
-        np.ascontiguousarray(g_img, dtype=np.float64),
+        as_bspline_image(g_img).coef,
     )
     # The residual carries the noise of both images; 6 warp parameters and
     # the two ZNSSD statistics are fitted to it.
@@ -437,7 +438,7 @@ def predict_shape_order(
     U_2d: NDArray[np.float64],
     F_2d: NDArray[np.float64],
     conv_iter: NDArray[np.int64],
-    g_img: NDArray[np.float64],
+    g_img: NDArray[np.float64] | BSplineImage,
     winstepsize: int,
 ) -> ShapeOrderPrediction:
     """Predict the more accurate shape-function order at every node.
@@ -445,7 +446,7 @@ def predict_shape_order(
     Args:
         ctx: Context from ``local_icgn_precompute``.
         U_2d, F_2d, conv_iter: First-order result of ``local_icgn_solve_subset``.
-        g_img: Deformed image (H, W).
+        g_img: Deformed image (H, W), raw or a prepared :class:`BSplineImage`.
         winstepsize: Node step of the (unrefined) mesh, in pixels.
 
     Returns:

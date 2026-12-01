@@ -13,6 +13,8 @@ import numpy as np
 import pytest
 
 from al_dic._numba_compat import HAS_NUMBA
+from al_dic.solver.bspline_image import BSplineImage
+from al_dic.solver.local_icgn import local_icgn_solve_subset
 from al_dic.solver.icgn2_kernels import (
     STATUS_ILL_CONDITIONED, STATUS_OK, STATUS_OUT_OF_IMAGE,
     STATUS_TOO_FEW_PIXELS, _refine_node, icgn2_refine_parallel,
@@ -63,7 +65,7 @@ def _refine(ctx, p0, deformed, active=None, min_fill=MIN_FILL):
         np.round(ctx.coordinates_fem), p0, active,
         pre["ref_all"], pre["gx_all"], pre["gy_all"], pre["mask_all"],
         pre["XX_all"], pre["YY_all"], pre["meanf_all"], pre["bottomf_all"],
-        deformed, TOL_PX, MAX_ITER, min_fill, PIVOT_MIN,
+        BSplineImage.from_pixels(deformed).coef, TOL_PX, MAX_ITER, min_fill, PIVOT_MIN,
     )
 
 
@@ -88,12 +90,17 @@ def test_quadratic_field_is_recovered(ref, coords):
     deformed = warp_lagrangian(ref, u_fn, v_fn)
     u_true = u_fn(coords[:, 0], coords[:, 1])
     v_true = v_fn(coords[:, 0], coords[:, 1])
-    _, p0, p2, _, status, _ = _solve_both(ref, deformed, coords, u_true, v_true)
+    ctx, p0, p2, _, status, _ = _solve_both(ref, deformed, coords, u_true, v_true)
 
     assert np.all(status == STATUS_OK)
-    # First order carries the undermatch bias M(M+1)/6 * laplacian(u).
+    # First order carries the undermatch bias M(M+1)/6 * laplacian(u). It is
+    # measured on a converged first-order solve: the bias (~0.009 px) is
+    # below the default tolerance (1e-2), so a node started at the true
+    # value may stop there after one iteration and report no bias at all.
+    u_conv, _, _ = local_icgn_solve_subset(ctx, None, np.column_stack([u_true, v_true]),
+                                           deformed, 1e-6)
     formula = HALF * (HALF + 1) / 6.0 * curv
-    assert np.mean(p0[:, 0] - u_true) == pytest.approx(formula, rel=0.15)
+    assert np.mean(u_conv[:, 0] - u_true) == pytest.approx(formula, rel=0.15)
     # Second order removes it and measures the curvature itself.
     assert abs(np.mean(p2[:, 0] - u_true)) < 5e-4
     assert np.sqrt(np.mean((p2[:, 0] - u_true) ** 2)) < 3e-3
@@ -185,8 +192,9 @@ def _one_node_arrays(ref_img, coords):
 
 def _call_node(x0, y0, p, arrays, meanf, bottomf, img, min_fill=MIN_FILL, fn=_refine_node):
     ref_sub, gx_sub, gy_sub, bw, xx, yy = arrays
+    coef = BSplineImage.from_pixels(img).coef   # the kernel samples coefficients
     return fn(x0, y0, p, ref_sub, gx_sub, gy_sub, bw, xx, yy, meanf, bottomf,
-              img, TOL_PX, MAX_ITER, min_fill, PIVOT_MIN)
+              coef, TOL_PX, MAX_ITER, min_fill, PIVOT_MIN)
 
 
 def test_guard_too_few_connected_pixels(ref, coords):
