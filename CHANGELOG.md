@@ -25,6 +25,16 @@ and versioning follows [Semantic Versioning](https://semver.org/).
   accept it as before; `al_dic.solver.bspline_image.BSplineImage` lets a
   caller filter it once for many calls.
 
+### Fixed
+
+- **Scripts that pass their own mesh now get the initial guess they ask
+  for.** With `run_aldic(mesh=...)`, `init_guess_mode="fft"` and
+  `fft_reset_interval` were ignored after the first frame: every later
+  frame started from the previous frame's result, and a specimen that moved
+  more than a few pixels between frames was lost without a warning. Both
+  now apply from the second frame on; the first frame still uses `U0` when
+  one is given. The GUI never passes its own mesh and is not affected.
+
 ## [1.1.0] — 2026-11-24
 
 ### Added

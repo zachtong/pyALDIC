@@ -1184,25 +1184,29 @@ def run_aldic(
                 icgn_ctx_cache.pop(_k, None)
 
         # Force FFT for every frame when init_guess_mode == "fft"
-        # (keep the mesh, only reset the initial guess).
-        # Skip when mesh is externally provided — its grid may differ
-        # from the FFT grid, causing size mismatch.
+        # (keep the mesh, only reset the initial guess). This holds for an
+        # external mesh too: the FFT grid is interpolated onto it in
+        # Section 3, as on a reference switch. Without it every frame after
+        # the first started from the previous frame's result, and a
+        # specimen moving more than the IC-GN capture range per frame was
+        # lost without a warning. The first frame is left alone: with an
+        # internal mesh it runs FFT anyway (no mesh yet), and with an
+        # external mesh it keeps the caller's U0 when one was given.
+        not_first_frame = frame_idx > 1
         if (
             init_guess_mode == "fft"
             and dic_mesh is not None
-            and not mesh_is_external
+            and not_first_frame
         ):
             current_U0 = None
 
         # Periodic FFT reset: limits warm-start error propagation in
-        # accumulative mode.  frame_idx=0 is always FFT (dic_mesh is None),
-        # so skip it here to avoid double-reset on frame 0.
+        # accumulative mode. Same first-frame rule as above.
         if (
             para.fft_reset_interval > 0
-            and frame_idx > 0
+            and not_first_frame
             and frame_idx % para.fft_reset_interval == 0
             and dic_mesh is not None
-            and not mesh_is_external
         ):
             logger.info(
                 "Periodic FFT reset at frame %d (interval=%d)",
